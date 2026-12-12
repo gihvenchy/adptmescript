@@ -1,4 +1,4 @@
--- Adopt Me Visual Control Panel (Cleaned + Recent Trade)
+-- Adopt Me Visual Control Panel (Cleaned + Recent Trade + Pet Spawner)
 
 -- ==================== OWNED RUNTIME & CLEANUP ====================
 local Runtime = {
@@ -279,31 +279,16 @@ local function setFriendBadge(isFriend)
 	NegotiationFrame.Header.PartnerFrame.Icon.Image = "rbxassetid://84667805159408"
 end
 
-local DownloadClient = loadModule("DownloadClient")
-local petModelCache = {}
-
-local function getPetModel(petKind)
-	if petModelCache[petKind] then
-		return petModelCache[petKind]:Clone()
-	end
-	local ok, model = pcall(function()
-		local promise = DownloadClient.promise_download_copy("Pets", petKind)
-		return promise and promise:expect() or nil
-	end)
-	if ok and model then
-		petModelCache[petKind] = model
-		return model:Clone()
-	end
-	warn("Failed to download pet model for:", petKind)
-	return nil
-end
-
 -- ==================== PET VALUE SYSTEM ====================
 local petKindToName = {}
+local petNameToKind = {}
 for category, items in pairs(InventoryDB) do
 	if category == "pets" then
 		for id, petInfo in pairs(items) do
 			petKindToName[id] = petInfo.name
+			if petInfo.name then
+				petNameToKind[petInfo.name:lower()] = id
+			end
 		end
 	end
 end
@@ -418,6 +403,121 @@ local presetUsernames = {
 
 local function pickRandomHighTierPet()
 	return highTierPets[math.random(1, #highTierPets)]
+end
+
+-- ==================== VISUAL INVENTORY PET SPAWNER ====================
+local spawnedVisualPets = {} -- [uniqueId] = itemData
+local SpawnFlags = { F = false, R = false, N = false, M = false }
+
+local function resolvePetKind(inputName)
+	local clean = tostring(inputName or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+	if clean == "" then return nil end
+	if InventoryDB.pets and InventoryDB.pets[clean] then
+		return clean
+	end
+	if petNameToKind[clean] then
+		return petNameToKind[clean]
+	end
+	-- Recherche partielle (ex: "bat" -> "Bat Dragon")
+	for kind, info in pairs(InventoryDB.pets or {}) do
+		if info.name and info.name:lower():find(clean, 1, true) then
+			return kind
+		end
+	end
+	return nil
+end
+
+local function refreshBackpackUI()
+	pcall(function()
+		if BackpackApp and BackpackApp.refresh_all then
+			BackpackApp:refresh_all()
+		elseif BackpackApp and BackpackApp.update then
+			BackpackApp:update()
+		end
+	end)
+end
+
+-- Hook ClientData.get / get_data pour injecter nos pets visuels dans l'inventaire du joueur
+task.spawn(function()
+	task.wait(0.15)
+	if not ClientData then return end
+	local origGet = ClientData.get
+	if type(origGet) == "function" then
+		ClientData.get = function(key, ...)
+			local data = origGet(key, ...)
+			if key == "inventory" and type(data) == "table" and next(spawnedVisualPets) then
+				data.pets = data.pets or {}
+				for uniqueId, petEntry in pairs(spawnedVisualPets) do
+					data.pets[uniqueId] = petEntry
+				end
+			end
+			return data
+		end
+		Runtime:OwnHooks(ClientData, { get = origGet })
+	end
+end)
+
+local function spawnVisualPetToInventory(petInputName, customFlags)
+	local petKind = resolvePetKind(petInputName)
+	if not petKind then
+		return false, "Pet introuvable"
+	end
+
+	local flags = customFlags or SpawnFlags
+	local uniqueId = "VISUAL_PET_" .. HttpService:GenerateGUID(false)
+	local entry = {
+		unique = uniqueId,
+		id = petKind,
+		kind = petKind,
+		category = "pets",
+		carti_hub_local_pet = true,
+		carti_hub_local_preview = false,
+		properties = {
+			flyable = flags.F and true or false,
+			rideable = flags.R and true or false,
+			neon = flags.N and true or false,
+			mega_neon = flags.M and true or false,
+			age = 6,
+			xp = 0,
+		},
+	}
+
+	spawnedVisualPets[uniqueId] = entry
+	refreshBackpackUI()
+	return true, petKindToName[petKind] or petKind
+end
+
+local function clearSpawnedVisualPets()
+	table.clear(spawnedVisualPets)
+	refreshBackpackUI()
+end
+
+-- Exports pour le trade complété
+local exportsEnv = (getgenv and getgenv()) or _G
+exportsEnv.CartiHubRemoveTransferredLocalPets = function(transferredMap)
+	if type(transferredMap) ~= "table" then return end
+	for uniqueId in pairs(transferredMap) do
+		spawnedVisualPets[uniqueId] = nil
+	end
+	refreshBackpackUI()
+end
+
+exportsEnv.CartiHubAddReceivedFakeTradePets = function(itemsList)
+	if type(itemsList) ~= "table" then return end
+	for _, item in ipairs(itemsList) do
+		if item and item.category == "pets" and item.kind then
+			local uid = "RECEIVED_PET_" .. HttpService:GenerateGUID(false)
+			spawnedVisualPets[uid] = {
+				unique = uid,
+				id = item.kind,
+				kind = item.kind,
+				category = "pets",
+				carti_hub_local_pet = true,
+				properties = TableUtil.deep_copy(item.properties or { age = 1, xp = 0 }),
+			}
+		end
+	end
+	refreshBackpackUI()
 end
 
 local function hasTradeLicense(player)
@@ -763,14 +863,7 @@ local function addPartnerPet(petName, flags)
 	if TradeState.trade.current_stage ~= "negotiation" then return false, "Cannot modify during confirmation" end
 	if TradeState.addingPartnerItem or #TradeState.trade.recipient_offer.items >= 18 then return false, "Offer is busy or full" end
 
-	local cleanName = tostring(petName or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
-	local petId
-	for kind, entry in pairs(InventoryDB.pets) do
-		if entry.name:lower() == cleanName then
-			petId = kind
-			break
-		end
-	end
+	local petId = resolvePetKind(petName)
 	if not petId then return false, "Pet not found" end
 
 	local token = TradeState.capture()
@@ -1346,7 +1439,7 @@ function updatePartnerFromUsername(username)
 	return true
 end
 
--- ==================== GUI & RECENT TRADE BUTTON ====================
+-- ==================== GUI ====================
 for _, gui in ipairs(LocalPlayer:WaitForChild("PlayerGui"):GetChildren()) do
 	if gui.Name == "MockTradeControl" then
 		gui:Destroy()
@@ -1361,7 +1454,7 @@ screenGui.Enabled = true
 screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 225, 0, 740)
+mainFrame.Size = UDim2.new(0, 235, 0, 740)
 mainFrame.Position = UDim2.new(0, 10, 0, 10)
 mainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
 mainFrame.BorderSizePixel = 0
@@ -1421,16 +1514,16 @@ function setActiveTab(tabName)
 	end
 end
 
-local tabNames = { "Control", "Users", "Values" }
+local tabNames = { "Control", "Spawn", "Users", "Values" }
 for idx, tabName in ipairs(tabNames) do
 	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1 / #tabNames - 0.02, 0, 1, 0)
+	btn.Size = UDim2.new(1 / #tabNames - 0.015, 0, 1, 0)
 	btn.Position = UDim2.new((idx - 1) * (1 / #tabNames), 0, 0, 0)
 	btn.BackgroundColor3 = idx == 1 and Color3.fromRGB(55, 55, 75) or Color3.fromRGB(40, 40, 50)
 	btn.BackgroundTransparency = 0.15
 	btn.Text = tabName
 	btn.Font = Enum.Font.FredokaOne
-	btn.TextSize = 11
+	btn.TextSize = 10
 	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	btn.Parent = tabBar
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
@@ -1448,7 +1541,7 @@ for idx, tabName in ipairs(tabNames) do
 	frame.BackgroundTransparency = 1
 	frame.BorderSizePixel = 0
 	frame.ScrollBarThickness = 4
-	frame.CanvasSize = UDim2.new(0, 0, 0, 750)
+	frame.CanvasSize = UDim2.new(0, 0, 0, 900)
 	frame.Visible = (idx == 1)
 	frame.Parent = mainFrame
 	tabFrames[tabName] = frame
@@ -1458,23 +1551,16 @@ for idx, tabName in ipairs(tabNames) do
 	end)
 end
 
--- ==================== CONTROL TAB ====================
-local controlTab = tabFrames["Control"]
-local controlLayout = Instance.new("UIListLayout")
-controlLayout.SortOrder = Enum.SortOrder.LayoutOrder
-controlLayout.Padding = UDim.new(0, 5)
-controlLayout.Parent = controlTab
-
-local function addActionButton(label, bgColor, strokeColor, callback)
+local function makeButton(parent, label, bgColor, strokeColor, height, callback)
 	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, 0, 0, 28)
+	btn.Size = UDim2.new(1, 0, 0, height or 28)
 	btn.BackgroundColor3 = bgColor
 	btn.BackgroundTransparency = 0.15
 	btn.Text = label
 	btn.Font = Enum.Font.FredokaOne
-	btn.TextSize = 12
+	btn.TextSize = 11
 	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	btn.Parent = controlTab
+	btn.Parent = parent
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
 
 	local stroke = Instance.new("UIStroke")
@@ -1520,12 +1606,20 @@ function createSettingRow(labelText, defaultValue, parent)
 	return box, stroke, lbl
 end
 
+-- ==================== CONTROL TAB ====================
+local controlTab = tabFrames["Control"]
+local controlLayout = Instance.new("UIListLayout")
+controlLayout.SortOrder = Enum.SortOrder.LayoutOrder
+controlLayout.Padding = UDim.new(0, 5)
+controlLayout.Parent = controlTab
+
 partnerBox, partnerStroke = createSettingRow("Partner Username", Config.PARTNER_NAME, controlTab)
 Runtime:Connect(partnerBox.FocusLost, function()
 	updatePartnerFromUsername(partnerBox.Text)
 end)
 
-addActionButton("🕒 Recent Trade", Color3.fromRGB(70, 60, 120), Color3.fromRGB(160, 140, 255), function()
+-- Aucun texte affiché en bas de l'écran quand on clique sur Recent Trade
+makeButton(controlTab, "🕒 Recent Trade", Color3.fromRGB(70, 60, 120), Color3.fromRGB(160, 140, 255), 28, function()
 	local recent = TradeState.lastTradePartner
 	if not recent and #TradeState.tradeHistory > 0 then
 		recent = TradeState.tradeHistory[#TradeState.tradeHistory].recipient_name
@@ -1533,21 +1627,16 @@ addActionButton("🕒 Recent Trade", Color3.fromRGB(70, 60, 120), Color3.fromRGB
 	if recent and recent ~= "" then
 		partnerBox.Text = recent
 		updatePartnerFromUsername(recent)
-		if HintApp then
-			HintApp:hint({ text = "Recent trade partner: " .. recent, length = 3, overridable = true })
-		end
-	elseif HintApp then
-		HintApp:hint({ text = "No recent trade recorded yet.", length = 3, overridable = true })
 	end
 end)
 
-addActionButton("🎲 Random User", Color3.fromRGB(55, 75, 110), Color3.fromRGB(110, 170, 255), function()
+makeButton(controlTab, "🎲 Random User", Color3.fromRGB(55, 75, 110), Color3.fromRGB(110, 170, 255), 28, function()
 	local chosen = presetUsernames[math.random(1, #presetUsernames)]
 	partnerBox.Text = chosen
 	updatePartnerFromUsername(chosen)
 end)
 
-addActionButton("▶ Start Trade", Color3.fromRGB(50, 120, 75), Color3.fromRGB(100, 255, 140), function()
+makeButton(controlTab, "▶ Start Trade", Color3.fromRGB(50, 120, 75), Color3.fromRGB(100, 255, 140), 28, function()
 	if TradeState.active or TradeState.pendingTradeRequest then return end
 	if Config.SHOW_TRADE_REQUEST then
 		task.spawn(showTradeRequestDialog)
@@ -1556,17 +1645,17 @@ addActionButton("▶ Start Trade", Color3.fromRGB(50, 120, 75), Color3.fromRGB(1
 	end
 end)
 
-addActionButton("➕ Add Random Pet", Color3.fromRGB(100, 50, 150), Color3.fromRGB(200, 100, 255), function()
+makeButton(controlTab, "➕ Add Random Pet", Color3.fromRGB(100, 50, 150), Color3.fromRGB(200, 100, 255), 28, function()
 	if TradeState.active and TradeState.trade then
 		addPartnerPet(pickRandomHighTierPet(), randomPotionFlags())
 	end
 end)
 
-addActionButton("🧹 Clear Trade", Color3.fromRGB(150, 50, 50), Color3.fromRGB(255, 100, 100), function()
+makeButton(controlTab, "🧹 Clear Trade", Color3.fromRGB(150, 50, 50), Color3.fromRGB(255, 100, 100), 28, function()
 	TradeState.resetOffer(true)
 end)
 
-addActionButton("✔ Make Partner Accept", Color3.fromRGB(50, 140, 60), Color3.fromRGB(110, 255, 120), function()
+makeButton(controlTab, "✔ Make Partner Accept", Color3.fromRGB(50, 140, 60), Color3.fromRGB(110, 255, 120), 28, function()
 	local trade = TradeState.trade
 	if not TradeState.active or not trade or TradeState.isLocked() or TradeState.tradeCompleting then return end
 	if trade.current_stage == "negotiation" then
@@ -1593,11 +1682,117 @@ addActionButton("✔ Make Partner Accept", Color3.fromRGB(50, 140, 60), Color3.f
 	end
 end)
 
-addActionButton("✖ Make Partner Unaccept", Color3.fromRGB(145, 55, 55), Color3.fromRGB(255, 120, 120), function()
+makeButton(controlTab, "✖ Make Partner Unaccept", Color3.fromRGB(145, 55, 55), Color3.fromRGB(255, 120, 120), 28, function()
 	if TradeState.active and TradeState.trade then
 		TradeState.resetOffer(false)
 	end
 end)
+
+-- ==================== SPAWN TAB (INVENTORY PET SPAWNER) ====================
+local spawnTab = tabFrames["Spawn"]
+local spawnLayout = Instance.new("UIListLayout")
+spawnLayout.SortOrder = Enum.SortOrder.LayoutOrder
+spawnLayout.Padding = UDim.new(0, 5)
+spawnLayout.Parent = spawnTab
+
+local spawnPetBox = createSettingRow("Pet Name (ex: Bat Dragon)", "Bat Dragon", spawnTab)
+
+-- Ligne des toggles F / R / N / M
+local flagsRow = Instance.new("Frame")
+flagsRow.Size = UDim2.new(1, 0, 0, 24)
+flagsRow.BackgroundTransparency = 1
+flagsRow.Parent = spawnTab
+
+local flagButtons = {}
+for idx, flagKey in ipairs({ "F", "R", "N", "M" }) do
+	local fBtn = Instance.new("TextButton")
+	fBtn.Size = UDim2.new(0.235, 0, 1, 0)
+	fBtn.Position = UDim2.new((idx - 1) * 0.253, 0, 0, 0)
+	fBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 60)
+	fBtn.Text = flagKey
+	fBtn.Font = Enum.Font.FredokaOne
+	fBtn.TextSize = 11
+	fBtn.TextColor3 = Color3.fromRGB(220, 220, 235)
+	fBtn.Parent = flagsRow
+	Instance.new("UICorner", fBtn).CornerRadius = UDim.new(0, 4)
+
+	local fStroke = Instance.new("UIStroke")
+	fStroke.Color = Color3.fromRGB(95, 95, 125)
+	fStroke.Thickness = 0.8
+	fStroke.Parent = fBtn
+
+	flagButtons[flagKey] = { btn = fBtn, stroke = fStroke }
+	Runtime:Connect(fBtn.MouseButton1Click, function()
+		SpawnFlags[flagKey] = not SpawnFlags[flagKey]
+		local active = SpawnFlags[flagKey]
+		fBtn.BackgroundColor3 = active and Color3.fromRGB(95, 65, 185) or Color3.fromRGB(45, 45, 60)
+		fStroke.Color = active and Color3.fromRGB(190, 140, 255) or Color3.fromRGB(95, 95, 125)
+	end)
+end
+
+-- Raccourcis presets FR / NFR / MFR
+local presetRow = Instance.new("Frame")
+presetRow.Size = UDim2.new(1, 0, 0, 22)
+presetRow.BackgroundTransparency = 1
+presetRow.Parent = spawnTab
+
+local presets = {
+	{ label = "FR", f = true, r = true, n = false, m = false },
+	{ label = "NFR", f = true, r = true, n = true, m = false },
+	{ label = "MFR", f = true, r = true, n = false, m = true },
+}
+for idx, p in ipairs(presets) do
+	local pBtn = Instance.new("TextButton")
+	pBtn.Size = UDim2.new(0.315, 0, 1, 0)
+	pBtn.Position = UDim2.new((idx - 1) * 0.34, 0, 0, 0)
+	pBtn.BackgroundColor3 = Color3.fromRGB(50, 55, 75)
+	pBtn.Text = p.label
+	pBtn.Font = Enum.Font.FredokaOne
+	pBtn.TextSize = 10
+	pBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	pBtn.Parent = presetRow
+	Instance.new("UICorner", pBtn).CornerRadius = UDim.new(0, 4)
+
+	Runtime:Connect(pBtn.MouseButton1Click, function()
+		SpawnFlags.F, SpawnFlags.R, SpawnFlags.N, SpawnFlags.M = p.f, p.r, p.n, p.m
+		for k, data in pairs(flagButtons) do
+			local active = SpawnFlags[k]
+			data.btn.BackgroundColor3 = active and Color3.fromRGB(95, 65, 185) or Color3.fromRGB(45, 45, 60)
+			data.stroke.Color = active and Color3.fromRGB(190, 140, 255) or Color3.fromRGB(95, 95, 125)
+		end
+	end)
+end
+
+makeButton(spawnTab, "🐾 Spawn Pet in Inventory", Color3.fromRGB(60, 130, 85), Color3.fromRGB(120, 255, 160), 28, function()
+	spawnVisualPetToInventory(spawnPetBox.Text, SpawnFlags)
+end)
+
+makeButton(spawnTab, "🎲 Spawn Random High-Tier", Color3.fromRGB(105, 55, 155), Color3.fromRGB(210, 120, 255), 26, function()
+	local chosen = pickRandomHighTierPet()
+	spawnPetBox.Text = chosen
+	spawnVisualPetToInventory(chosen, SpawnFlags)
+end)
+
+makeButton(spawnTab, "🗑 Clear Spawned Pets", Color3.fromRGB(140, 50, 50), Color3.fromRGB(255, 110, 110), 24, function()
+	clearSpawnedVisualPets()
+end)
+
+local quickLbl = Instance.new("TextLabel")
+quickLbl.Size = UDim2.new(1, 0, 0, 16)
+quickLbl.BackgroundTransparency = 1
+quickLbl.Text = "Quick Spawn Pets:"
+quickLbl.Font = Enum.Font.SourceSansSemibold
+quickLbl.TextSize = 11
+quickLbl.TextColor3 = Color3.fromRGB(185, 185, 205)
+quickLbl.TextXAlignment = Enum.TextXAlignment.Left
+quickLbl.Parent = spawnTab
+
+for _, petName in ipairs(highTierPets) do
+	makeButton(spawnTab, "+ " .. petName, Color3.fromRGB(45, 45, 62), Color3.fromRGB(100, 100, 145), 22, function()
+		spawnPetBox.Text = petName
+		spawnVisualPetToInventory(petName, SpawnFlags)
+	end)
+end
 
 -- ==================== USERS TAB ====================
 local usersTab = tabFrames["Users"]

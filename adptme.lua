@@ -1,4 +1,4 @@
--- Adopt Me Visual Control Panel (Cleaned + Recent Trade + Pet Spawner + Map Bot Spawner)
+-- Adopt Me Visual Control Panel (Cleaned + Recent Trade + Pet Spawner)
 
 -- ==================== OWNED RUNTIME & CLEANUP ====================
 local Runtime = {
@@ -418,6 +418,7 @@ local function resolvePetKind(inputName)
 	if petNameToKind[clean] then
 		return petNameToKind[clean]
 	end
+	-- Recherche partielle (ex: "bat" -> "Bat Dragon")
 	for kind, info in pairs(InventoryDB.pets or {}) do
 		if info.name and info.name:lower():find(clean, 1, true) then
 			return kind
@@ -436,6 +437,7 @@ local function refreshBackpackUI()
 	end)
 end
 
+-- Hook ClientData.get / get_data pour injecter nos pets visuels dans l'inventaire du joueur
 task.spawn(function()
 	task.wait(0.15)
 	if not ClientData then return end
@@ -490,6 +492,7 @@ local function clearSpawnedVisualPets()
 	refreshBackpackUI()
 end
 
+-- Exports pour le trade complété
 local exportsEnv = (getgenv and getgenv()) or _G
 exportsEnv.CartiHubRemoveTransferredLocalPets = function(transferredMap)
 	if type(transferredMap) ~= "table" then return end
@@ -1451,7 +1454,7 @@ screenGui.Enabled = true
 screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 245, 0, 740)
+mainFrame.Size = UDim2.new(0, 235, 0, 740)
 mainFrame.Position = UDim2.new(0, 10, 0, 10)
 mainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
 mainFrame.BorderSizePixel = 0
@@ -1511,7 +1514,7 @@ function setActiveTab(tabName)
 	end
 end
 
-local tabNames = { "Control", "Spawn", "Bots", "Users", "Values" }
+local tabNames = { "Control", "Spawn", "Users", "Values" }
 for idx, tabName in ipairs(tabNames) do
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.new(1 / #tabNames - 0.015, 0, 1, 0)
@@ -1520,7 +1523,7 @@ for idx, tabName in ipairs(tabNames) do
 	btn.BackgroundTransparency = 0.15
 	btn.Text = tabName
 	btn.Font = Enum.Font.FredokaOne
-	btn.TextSize = 9.5
+	btn.TextSize = 10
 	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	btn.Parent = tabBar
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
@@ -1615,6 +1618,7 @@ Runtime:Connect(partnerBox.FocusLost, function()
 	updatePartnerFromUsername(partnerBox.Text)
 end)
 
+-- Aucun texte affiché en bas de l'écran quand on clique sur Recent Trade
 makeButton(controlTab, "🕒 Recent Trade", Color3.fromRGB(70, 60, 120), Color3.fromRGB(160, 140, 255), 28, function()
 	local recent = TradeState.lastTradePartner
 	if not recent and #TradeState.tradeHistory > 0 then
@@ -1693,6 +1697,7 @@ spawnLayout.Parent = spawnTab
 
 local spawnPetBox = createSettingRow("Pet Name (ex: Bat Dragon)", "Bat Dragon", spawnTab)
 
+-- Ligne des toggles F / R / N / M
 local flagsRow = Instance.new("Frame")
 flagsRow.Size = UDim2.new(1, 0, 0, 24)
 flagsRow.BackgroundTransparency = 1
@@ -1725,6 +1730,7 @@ for idx, flagKey in ipairs({ "F", "R", "N", "M" }) do
 	end)
 end
 
+-- Raccourcis presets FR / NFR / MFR
 local presetRow = Instance.new("Frame")
 presetRow.Size = UDim2.new(1, 0, 0, 22)
 presetRow.BackgroundTransparency = 1
@@ -1787,152 +1793,6 @@ for _, petName in ipairs(highTierPets) do
 		spawnVisualPetToInventory(petName, SpawnFlags)
 	end)
 end
-
--- ==================== BOTS TAB (MAP BOT SPAWNER) ====================
-local botsTab = tabFrames["Bots"]
-local botsLayout = Instance.new("UIListLayout")
-botsLayout.SortOrder = Enum.SortOrder.LayoutOrder
-botsLayout.Padding = UDim.new(0, 5)
-botsLayout.Parent = botsTab
-
-local botNameBox = createSettingRow("Bot Name", "BotPlayer_01", botsTab)
-local botPetBox = createSettingRow("Bot Pet (ex: Shadow Dragon)", "Shadow Dragon", botsTab)
-
-local spawnedMapBots = {}
-local botCounter = 0
-
-local function spawnMapBot(customName, customPetName)
-	local char = LocalPlayer.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	local baseCFrame = root and root.CFrame or CFrame.new(0, 10, 0)
-
-	botCounter += 1
-	local botLabel = tostring(customName or ""):gsub("^%s+", ""):gsub("%s+$", "")
-	if botLabel == "" then
-		botLabel = presetUsernames[math.random(1, #presetUsernames)] .. "_" .. tostring(botCounter)
-	end
-
-	local botFolder = Runtime:OwnInstance(Instance.new("Folder"))
-	botFolder.Name = "VisualMapBot_" .. tostring(botCounter)
-	botFolder.Parent = workspace
-
-	local okRig, rig = pcall(function()
-		local desc = Instance.new("HumanoidDescription")
-		desc.Name = botLabel
-		return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
-	end)
-
-	local botModel = (okRig and rig) or Instance.new("Model")
-	botModel.Name = botLabel
-	botModel.Parent = botFolder
-
-	if not okRig or not rig then
-		local torso = Instance.new("Part")
-		torso.Name = "HumanoidRootPart"
-		torso.Size = Vector3.new(2, 5, 1)
-		torso.Material = Enum.Material.SmoothPlastic
-		torso.Color = Color3.fromRGB(90, 120, 220)
-		torso.Anchored = true
-		torso.Parent = botModel
-		botModel.PrimaryPart = torso
-
-		local head = Instance.new("Part")
-		head.Name = "Head"
-		head.Size = Vector3.new(2, 2, 2)
-		head.Position = torso.Position + Vector3.new(0, 3.5, 0)
-		head.Anchored = true
-		head.Parent = botModel
-	else
-		local hum = botModel:FindFirstChildOfClass("Humanoid")
-		if hum then
-			hum.DisplayName = botLabel
-		end
-	end
-
-	local offsetAngle = (botCounter * 1.1)
-	local offsetDist = 5
-	local targetPos = baseCFrame.Position + Vector3.new(math.cos(offsetAngle) * offsetDist, 0, math.sin(offsetAngle) * offsetDist)
-
-	local hrp = botModel:FindFirstChild("HumanoidRootPart") or botModel.PrimaryPart or botModel:FindFirstChildWhichIsA("BasePart")
-	if hrp then
-		hrp.Anchored = true
-		hrp.CFrame = CFrame.lookAt(targetPos, baseCFrame.Position)
-	end
-
-	local headPart = botModel:FindFirstChild("Head") or hrp
-	if headPart then
-		local tagGui = Instance.new("BillboardGui")
-		tagGui.Size = UDim2.new(0, 160, 0, 32)
-		tagGui.StudsOffset = Vector3.new(0, 2.8, 0)
-		tagGui.AlwaysOnTop = false
-		tagGui.Parent = headPart
-
-		local nameTxt = Instance.new("TextLabel")
-		nameTxt.Size = UDim2.new(1, 0, 1, 0)
-		nameTxt.BackgroundTransparency = 0.35
-		nameTxt.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
-		nameTxt.Text = botLabel
-		nameTxt.Font = Enum.Font.GothamBold
-		nameTxt.TextSize = 12
-		nameTxt.TextColor3 = Color3.fromRGB(255, 255, 255)
-		nameTxt.Parent = tagGui
-		Instance.new("UICorner", nameTxt).CornerRadius = UDim.new(0, 4)
-	end
-
-	-- Attacher un pet visuel si demandé
-	local petKind = resolvePetKind(customPetName)
-	if petKind then
-		pcall(function()
-			local DownloadClient = loadModule("DownloadClient")
-			local promise = DownloadClient and DownloadClient.promise_download_copy("Pets", petKind)
-			local petModel = promise and promise:expect()
-			if petModel then
-				petModel.Name = petKindToName[petKind] or petKind
-				petModel.Parent = botFolder
-				local petPart = petModel:FindFirstChildWhichIsA("BasePart", true)
-				if petPart and hrp then
-					petPart.Anchored = true
-					petPart.CFrame = hrp.CFrame * CFrame.new(2.5, 1.5, -1)
-				end
-			end
-		end)
-	end
-
-	local fakeUserId = 900000000 + botCounter
-	fakePlayerIds[fakeUserId] = true
-	table.insert(spawnedMapBots, { folder = botFolder, userId = fakeUserId })
-
-	Runtime:OnShutdown(function()
-		fakePlayerIds[fakeUserId] = nil
-		pcall(function() botFolder:Destroy() end)
-	end)
-end
-
-local function clearMapBots()
-	for _, entry in ipairs(spawnedMapBots) do
-		fakePlayerIds[entry.userId] = nil
-		pcall(function()
-			if entry.folder then entry.folder:Destroy() end
-		end)
-	end
-	table.clear(spawnedMapBots)
-end
-
-makeButton(botsTab, "🤖 Spawn Bot in Map", Color3.fromRGB(60, 125, 95), Color3.fromRGB(120, 255, 175), 28, function()
-	spawnMapBot(botNameBox.Text, botPetBox.Text)
-end)
-
-makeButton(botsTab, "🎲 Spawn Random Bot + Pet", Color3.fromRGB(95, 60, 150), Color3.fromRGB(190, 130, 255), 26, function()
-	local rndUser = presetUsernames[math.random(1, #presetUsernames)]
-	local rndPet = pickRandomHighTierPet()
-	botNameBox.Text = rndUser
-	botPetBox.Text = rndPet
-	spawnMapBot(rndUser, rndPet)
-end)
-
-makeButton(botsTab, "🗑 Remove All Bots", Color3.fromRGB(145, 50, 50), Color3.fromRGB(255, 110, 110), 26, function()
-	clearMapBots()
-end)
 
 -- ==================== USERS TAB ====================
 local usersTab = tabFrames["Users"]

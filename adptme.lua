@@ -353,79 +353,6 @@ for _, entry in pairs(latestRawValues) do
 	end
 end
 
-local function getPetValue(petKind, props)
-	local name = petKindToName[petKind] or petKind
-	local info = valuesByName[name]
-	if not info then return nil end
-
-	local tier = props.mega_neon and "mvalue" or (props.neon and "nvalue" or "rvalue")
-	local suffix = (props.rideable and props.flyable) and " - fly&ride"
-		or (props.rideable and " - ride")
-		or (props.flyable and " - fly")
-		or " - nopotion"
-
-	return tonumber(info[tier .. suffix] or info[tier])
-end
-
-local function parseProfilePages(rawData)
-	if not rawData then return nil end
-	local parsed = { pages = {}, stickers = {}, properties = rawData.properties or {} }
-	if rawData.pages then
-		for _, page in ipairs(rawData.pages) do
-			local idx = page.page_index
-			parsed.stickers[idx] = page.stickers
-			parsed.pages[idx] = {}
-			if page.widgets then
-				for _, widget in ipairs(page.widgets) do
-					parsed.pages[idx][widget.slot] = widget.data
-				end
-			end
-		end
-	end
-	return parsed
-end
-
-local function extractProfilePets(parsedProfile)
-	local list = {}
-	if parsedProfile and parsedProfile.pages then
-		for _, page in pairs(parsedProfile.pages) do
-			for _, slotData in pairs(page) do
-				if slotData.widget_kind == "collection" and slotData.widget_data and slotData.widget_data.items then
-					for _, item in ipairs(slotData.widget_data.items) do
-						local props = item.properties or {}
-						table.insert(list, {
-							kind = item.kind,
-							properties = props,
-							displayName = petKindToName[item.kind] or item.kind,
-							value = getPetValue(item.kind, props),
-							isMega = props.mega_neon or false,
-							isNeon = props.neon or false,
-							isFly = props.flyable or false,
-							isRide = props.rideable or false,
-						})
-					end
-				end
-			end
-		end
-	end
-	return list
-end
-
-local function formatValue(val)
-	if val == nil then return "Unknown" end
-	if val >= 1000000 then
-		return string.format("%.2fM", val / 1000000)
-	elseif val >= 1000 then
-		return string.format("%.1fK", val / 1000)
-	elseif val >= 100 then
-		return string.format("%.0f", val)
-	else
-		return string.format("%.1f", val)
-	end
-end
-
-local FetchProfileRemote = RouterClient.get("PlayerProfileAPI/FetchProfile")
-
 -- ==================== CONFIG & STATE ====================
 local Config = {
 	PARTNER_NAME = "endeavor3313",
@@ -445,28 +372,15 @@ local Config = {
 	ADD_PET_REQUEST_DELAY = 0.5,
 	SPAWN_FAKE_PLAYER_WITH_RANDOM_PET = false,
 	FAKE_PLAYER_ACCEPT_TRADE_REQUEST = 2,
-	CHAT_MESSAGES = {
-		"Tysm ! 💗💗", "Thank you", "Trusted TY ❤️", "Can i play also", "Can i spin this pet", "Please respin 🥺",
-		"Spin again plss 😔", "Please guys follow", "Pls both ill cry 😢", "My dp neon giraffe", "My dp is bat dragon",
-		"Can i get mega pet", "Change last 2 pets", "Add or i will decline", "Add more pets",
-		"You are under 😂", "Do mega exotics",
-	},
 	SHOW_VERIFIED_FRIEND = false,
 	FRIEND_PARTNER = true,
 	REMOVE_PARTNER_PETS_ON_CONFIRM = false,
 }
 
-local baseSpectatorCount = Config.SPECTATOR_COUNT
-
-local function getRandomizedSpectators()
-	local delta = math.random(Config.SPECTATOR_VARIATION_MIN, Config.SPECTATOR_VARIATION_MAX)
-	return math.max(0, baseSpectatorCount + delta)
-end
-
 local TradeState = {
 	active = false,
 	trade = nil,
-	lastTradePartner = nil, -- Enregistre le dernier partenaire de trade (style "Recent Trade")
+	lastTradePartner = nil,
 	isAddingItem = false,
 	partnerActionPending = false,
 	originalFunctions = {},
@@ -482,12 +396,6 @@ local TradeState = {
 	removePartnerPetsOnConfirm = false,
 	isMockTradeDialog = false,
 	generation = 0,
-}
-
-local PetFlagsState = {
-	activeFlags = { F = false, R = false, N = false, M = false },
-	validPetNames = {},
-	validPetNamesClean = {},
 }
 
 local highTierPets = {
@@ -510,11 +418,6 @@ local presetUsernames = {
 
 local function pickRandomHighTierPet()
 	return highTierPets[math.random(1, #highTierPets)]
-end
-
-for _, petInfo in pairs(InventoryDB.pets or {}) do
-	table.insert(PetFlagsState.validPetNames, petInfo.name)
-	table.insert(PetFlagsState.validPetNamesClean, petInfo.name:lower():gsub("%s+", ""))
 end
 
 local function hasTradeLicense(player)
@@ -734,7 +637,6 @@ TradeState.finishIfReady = function()
 				return
 			end
 
-			-- Sauvegarde du dernier partenaire pour "Recent Trade"
 			TradeState.lastTradePartner = Config.PARTNER_NAME
 
 			local history = recordHistory(completed)
@@ -848,7 +750,7 @@ Runtime:OwnHooks(TradeHistoryApp, {
 	report_scam = TradeState.originalReportScam,
 })
 
--- ==================== PARTNER OFFER & CHAT HELPERS ====================
+-- ==================== PARTNER OFFER HELPERS ====================
 local function setPartnerBusy(state)
 	local indicators = TradeState.trade.busy_indicators
 	local partnerId = TradeApp:_get_partner().UserId
@@ -909,16 +811,6 @@ local function addPartnerPet(petName, flags)
 	return ok and result == true, ok and (result and "Pet added" or "Action cancelled") or tostring(result)
 end
 
-local function removeLatestPartnerPet()
-	if not TradeState.active or not TradeState.trade or TradeState.trade.current_stage ~= "negotiation" then
-		return false
-	end
-	if #TradeState.trade.recipient_offer.items == 0 then return false end
-	table.remove(TradeState.trade.recipient_offer.items)
-	TradeState.resetOffer(false)
-	return true
-end
-
 local function randomPotionFlags()
 	local choice = ({ "FR", "NFR" })[math.random(1, 2)]
 	local flags = { F = false, R = false, N = false, M = false }
@@ -928,15 +820,6 @@ local function randomPotionFlags()
 		flags.F, flags.R, flags.N = true, true, true
 	end
 	return flags
-end
-
-local function sendPartnerChat(message)
-	if not TradeState.active or not TradeState.trade then return false end
-	if TradeApp and TradeApp._render_message_in_trade_chat then
-		TradeApp:_render_message_in_trade_chat(nil, string.format("%s: %s", Config.PARTNER_NAME, message), true)
-		return true
-	end
-	return false
 end
 
 local function autoPartnerAction()
@@ -1259,8 +1142,6 @@ local function startMockTrade()
 		TradeState.tradeRequestBlocked = true
 		TradeState.blockedTradeRequests = {}
 		TradeState.pendingTradeRequest = false
-
-		-- Met à jour le dernier partenaire utilisé
 		TradeState.lastTradePartner = Config.PARTNER_NAME
 
 		TradeState.trade = buildMockTrade()
@@ -1584,14 +1465,6 @@ controlLayout.SortOrder = Enum.SortOrder.LayoutOrder
 controlLayout.Padding = UDim.new(0, 5)
 controlLayout.Parent = controlTab
 
-local function addSpacer(height)
-	local sp = Instance.new("Frame")
-	sp.Size = UDim2.new(1, 0, 0, height or 4)
-	sp.BackgroundTransparency = 1
-	sp.Parent = controlTab
-	return sp
-end
-
 local function addActionButton(label, bgColor, strokeColor, callback)
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.new(1, 0, 0, 28)
@@ -1652,7 +1525,6 @@ Runtime:Connect(partnerBox.FocusLost, function()
 	updatePartnerFromUsername(partnerBox.Text)
 end)
 
--- Bouton "Recent Trade" (comme sur ton script MM2)
 addActionButton("🕒 Recent Trade", Color3.fromRGB(70, 60, 120), Color3.fromRGB(160, 140, 255), function()
 	local recent = TradeState.lastTradePartner
 	if not recent and #TradeState.tradeHistory > 0 then
@@ -1669,7 +1541,6 @@ addActionButton("🕒 Recent Trade", Color3.fromRGB(70, 60, 120), Color3.fromRGB
 	end
 end)
 
--- Bouton "Random User" (pioche dans ta liste de pseudos)
 addActionButton("🎲 Random User", Color3.fromRGB(55, 75, 110), Color3.fromRGB(110, 170, 255), function()
 	local chosen = presetUsernames[math.random(1, #presetUsernames)]
 	partnerBox.Text = chosen
